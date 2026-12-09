@@ -273,6 +273,13 @@ class AsyncSqsListener(object):
         try:
             # Prevents silent failure in case of uncaught exceptions in tasks
             task.result()
+        except asyncio.CancelledError as exc:
+            if self._run:
+                sqs_logger.error(*failure_log_args("Task cancelled",
+                                                   self._queue_name, task.get_name(), exc))
+            else:
+                sqs_logger.warning(f'Task cancelled by shutdown [QUEUE={self._queue_name}] [MESSAGE_ID=%s], '
+                                   f'message left for redelivery', task.get_name())
         except Exception as exc:
             sqs_logger.error(*failure_log_args("Task failed",
                                                     self._queue_name, task.get_name(), exc))
