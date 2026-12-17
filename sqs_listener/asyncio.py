@@ -165,11 +165,14 @@ class AsyncSqsListener(object):
                         task.add_done_callback(self._handle_task_finish)
                 else:
                     await asyncio.sleep(self._poll_interval)
+        except asyncio.CancelledError:
+            for task in self._tasks:
+                task.cancel()
+            raise
         finally:
-            # Ensure all tasks are completed before exiting
             if self._tasks:
                 sqs_logger.info("Waiting for pending tasks to complete...")
-                await asyncio.wait(self._tasks)
+                await asyncio.gather(*self._tasks, return_exceptions=True)
             sqs_logger.info("All tasks completed. Exiting listener.")
 
 
