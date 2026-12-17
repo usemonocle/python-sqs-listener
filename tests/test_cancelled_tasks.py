@@ -71,15 +71,17 @@ def test_shutdown_cancels_and_joins_the_handler_without_error(caplog, mode):
         if mode in ('draining', 'repeated'):
             client.on_delivery = listener.stop
         listening = asyncio.create_task(listener.listen())
-        await listener.handler_started.wait()
-        [handler] = listener._tasks
-        if mode == 'polling':
-            listener.stop()
-        listening.cancel('shutdown')
-        await asyncio.wait_for(listener.cleanup_started.wait(), timeout=1)
-        if mode == 'repeated':
-            listening.cancel('second cancellation')
-        listener.allow_cleanup.set()
+        try:
+            await asyncio.wait_for(listener.handler_started.wait(), timeout=1)
+            [handler] = listener._tasks
+            if mode == 'polling':
+                listener.stop()
+            listening.cancel('shutdown')
+            await asyncio.wait_for(listener.cleanup_started.wait(), timeout=1)
+            if mode == 'repeated':
+                listening.cancel('second cancellation')
+        finally:
+            listener.allow_cleanup.set()
         await asyncio.wait({listening}, timeout=1)
         assert listening.cancelled()
         assert listener.cleaned_up_at_client_exit
@@ -106,7 +108,7 @@ def test_a_handler_cancelled_while_running_logs_an_error(caplog):
         listener = BlockingListener(client)
         listener.allow_cleanup.set()
         listening = asyncio.create_task(listener.listen())
-        await listener.handler_started.wait()
+        await asyncio.wait_for(listener.handler_started.wait(), timeout=1)
         [handler] = listener._tasks
         handler.cancel()
         with contextlib.suppress(asyncio.CancelledError):

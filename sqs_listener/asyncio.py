@@ -248,6 +248,9 @@ class AsyncSqsListener(object):
                     f'Finish [QUEUE={self._queue_name}] [STATUS={ERROR_STATUS}] [PROCESS_TIME={duration:.2f}ms]')
 
     async def listen(self):
+        """Cancellation during polling or draining permanently stops this listener.
+        Callers must bound the wait for handler cleanup, which has no timeout.
+        """
         async with self._initialize_client() as client:
             sqs_logger.info("Listening to queue " + self._queue_name)
             if self._error_queue_name:

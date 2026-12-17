@@ -1,7 +1,7 @@
 """
 Created December 21st, 2016
 @author: Yaakov Gesher
-@version: 0.10.1
+@version: 0.11.0
 @license: Apache
 """
 
