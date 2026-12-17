@@ -35,6 +35,8 @@ class BlockingListener(AsyncSqsListener):
         super().__init__(QUEUE, interval=0.01)
         self.client = client
         self.handler_started = asyncio.Event()
+        self.cleanup_started = asyncio.Event()
+        self.allow_cleanup = asyncio.Event()
         self.cleanup_finished = asyncio.Event()
         self.cleaned_up_at_client_exit = False
 
@@ -50,9 +52,8 @@ class BlockingListener(AsyncSqsListener):
         try:
             await asyncio.Event().wait()
         finally:
-            cleanup = asyncio.Event()
-            asyncio.get_running_loop().call_soon(cleanup.set)
-            await cleanup.wait()
+            self.cleanup_started.set()
+            await self.allow_cleanup.wait()
             self.cleanup_finished.set()
 
 
@@ -60,20 +61,25 @@ def _errors(records):
     return [r for r in records if r.levelno >= logging.ERROR]
 
 
-@pytest.mark.parametrize('during_drain', [True, False], ids=['draining', 'polling'])
-def test_shutdown_cancels_and_joins_the_handler_without_error(caplog, during_drain):
+@pytest.mark.parametrize('mode', ['draining', 'polling', 'direct', 'repeated'])
+def test_shutdown_cancels_and_joins_the_handler_without_error(caplog, mode):
     caplog.set_level(logging.DEBUG)
 
     async def stop_with_one_handler_in_flight():
         client = OneMessageClient()
         listener = BlockingListener(client)
-        if during_drain:
+        if mode in ('draining', 'repeated'):
             client.on_delivery = listener.stop
         listening = asyncio.create_task(listener.listen())
         await listener.handler_started.wait()
         [handler] = listener._tasks
-        listener.stop()
-        listening.cancel()
+        if mode == 'polling':
+            listener.stop()
+        listening.cancel('shutdown')
+        await asyncio.wait_for(listener.cleanup_started.wait(), timeout=1)
+        if mode == 'repeated':
+            listening.cancel('second cancellation')
+        listener.allow_cleanup.set()
         await asyncio.wait({listening}, timeout=1)
         assert listening.cancelled()
         assert listener.cleaned_up_at_client_exit
@@ -98,6 +104,7 @@ def test_a_handler_cancelled_while_running_logs_an_error(caplog):
 
     async def cancel_the_handler_while_listening():
         listener = BlockingListener(client)
+        listener.allow_cleanup.set()
         listening = asyncio.create_task(listener.listen())
         await listener.handler_started.wait()
         [handler] = listener._tasks

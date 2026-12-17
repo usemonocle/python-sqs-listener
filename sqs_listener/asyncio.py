@@ -166,15 +166,29 @@ class AsyncSqsListener(object):
                 else:
                     await asyncio.sleep(self._poll_interval)
         except asyncio.CancelledError:
-            for task in self._tasks:
-                task.cancel()
+            await self._cancel_handlers()
             raise
         finally:
             if self._tasks:
                 sqs_logger.info("Waiting for pending tasks to complete...")
-                await asyncio.gather(*self._tasks, return_exceptions=True)
+                try:
+                    await asyncio.wait(self._tasks)
+                except asyncio.CancelledError:
+                    await self._cancel_handlers()
+                    raise
             sqs_logger.info("All tasks completed. Exiting listener.")
 
+    async def _cancel_handlers(self):
+        self.stop()
+        pending = self._tasks.copy()
+        for task in pending:
+            task.cancel()
+        # A second listener cancellation must not interrupt handler cleanup.
+        while pending:
+            try:
+                _, pending = await asyncio.wait(pending)
+            except asyncio.CancelledError:
+                continue
 
     async def process_message(self, m, client):
         start_time_ms = time.time() * 1000
