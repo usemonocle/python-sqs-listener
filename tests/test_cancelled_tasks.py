@@ -13,10 +13,10 @@ LISTENER_LOGGER = 'async_sqs_listener'
 
 
 class OneMessageClient:
-    def __init__(self, on_delivery=None):
+    def __init__(self):
         self.delivered = False
         self.deleted = []
-        self.on_delivery = on_delivery
+        self.on_delivery = None
 
     async def receive_message(self, **kwargs):
         if self.delivered:
@@ -31,10 +31,19 @@ class OneMessageClient:
 
 
 class BlockingListener(AsyncSqsListener):
-    def __init__(self):
+    def __init__(self, client):
         super().__init__(QUEUE, interval=0.01)
+        self.client = client
         self.handler_started = asyncio.Event()
         self.cleanup_finished = asyncio.Event()
+        self.cleaned_up_at_client_exit = False
+
+    @contextlib.asynccontextmanager
+    async def _initialize_client(self):
+        try:
+            yield self.client
+        finally:
+            self.cleaned_up_at_client_exit = self.cleanup_finished.is_set()
 
     async def handle_message(self, body, attributes, messages_attributes):
         self.handler_started.set()
@@ -56,15 +65,18 @@ def test_shutdown_cancels_and_joins_the_handler_without_error(caplog, during_dra
     caplog.set_level(logging.DEBUG)
 
     async def stop_with_one_handler_in_flight():
-        listener = BlockingListener()
-        client = OneMessageClient(on_delivery=listener.stop if during_drain else None)
-        listening = asyncio.create_task(listener._start_listening(client))
+        client = OneMessageClient()
+        listener = BlockingListener(client)
+        if during_drain:
+            client.on_delivery = listener.stop
+        listening = asyncio.create_task(listener.listen())
         await listener.handler_started.wait()
         [handler] = listener._tasks
         listener.stop()
         listening.cancel()
         await asyncio.wait({listening}, timeout=1)
         assert listening.cancelled()
+        assert listener.cleaned_up_at_client_exit
         assert listener.cleanup_finished.is_set()
         assert handler.cancelled()
         assert not listener._tasks
@@ -85,8 +97,8 @@ def test_a_handler_cancelled_while_running_logs_an_error(caplog):
     client = OneMessageClient()
 
     async def cancel_the_handler_while_listening():
-        listener = BlockingListener()
-        listening = asyncio.create_task(listener._start_listening(client))
+        listener = BlockingListener(client)
+        listening = asyncio.create_task(listener.listen())
         await listener.handler_started.wait()
         [handler] = listener._tasks
         handler.cancel()
