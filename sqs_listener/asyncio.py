@@ -165,13 +165,30 @@ class AsyncSqsListener(object):
                         task.add_done_callback(self._handle_task_finish)
                 else:
                     await asyncio.sleep(self._poll_interval)
+        except asyncio.CancelledError:
+            await self._cancel_handlers()
+            raise
         finally:
-            # Ensure all tasks are completed before exiting
             if self._tasks:
                 sqs_logger.info("Waiting for pending tasks to complete...")
-                await asyncio.wait(self._tasks)
+                try:
+                    await asyncio.wait(self._tasks)
+                except asyncio.CancelledError:
+                    await self._cancel_handlers()
+                    raise
             sqs_logger.info("All tasks completed. Exiting listener.")
 
+    async def _cancel_handlers(self):
+        self.stop()
+        pending = self._tasks.copy()
+        for task in pending:
+            task.cancel()
+        # A second listener cancellation must not interrupt handler cleanup.
+        while pending:
+            try:
+                _, pending = await asyncio.wait(pending)
+            except asyncio.CancelledError:
+                continue
 
     async def process_message(self, m, client):
         start_time_ms = time.time() * 1000
@@ -231,6 +248,9 @@ class AsyncSqsListener(object):
                     f'Finish [QUEUE={self._queue_name}] [STATUS={ERROR_STATUS}] [PROCESS_TIME={duration:.2f}ms]')
 
     async def listen(self):
+        """Cancellation during polling or draining permanently stops this listener.
+        Callers must bound the wait for handler cleanup, which has no timeout.
+        """
         async with self._initialize_client() as client:
             sqs_logger.info("Listening to queue " + self._queue_name)
             if self._error_queue_name:
